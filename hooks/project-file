@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Prints projects/<repo>/AGENTS.md for the repo of the session. The workflow names the repo in
+# AGENT_KIT_PROJECT; a local session falls back to the name of the `origin` remote.
+set -uo pipefail
+project=${AGENT_KIT_PROJECT:-$(basename -s .git "$(git -C "${CLAUDE_PROJECT_DIR:-.}" remote get-url origin 2>/dev/null)")}
+file="${CLAUDE_PLUGIN_ROOT}/projects/${project}/AGENTS.md"
+[[ -n $project && -f $file ]] || exit 0
+printf '# Project file: projects/%s/AGENTS.md in JanKleine/agent-kit\n\n' "$project"
+cat "$file"

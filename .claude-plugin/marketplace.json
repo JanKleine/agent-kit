@@ -1,0 +1,15 @@
+{
+  "name": "agent-kit",
+  "owner": {
+    "name": "JanKleine"
+  },
+  "metadata": {
+    "description": "agent-kit, the shared agent setup of JanKleine's repos"
+  },
+  "plugins": [
+    {
+      "name": "agent-kit",
+      "source": "./"
+    }
+  ]
+}

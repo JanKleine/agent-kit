@@ -1,0 +1,6 @@
+{
+  "name": "agent-kit",
+  "description": "Rules, skills and gh-read for JanKleine's agents, on every repo and every branch",
+  "author": { "name": "JanKleine" },
+  "repository": "https://github.com/JanKleine/agent-kit"
+}

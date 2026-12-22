@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Read an issue or a PR in one call: metadata, body, and the live discussion.
+# Minimized comments and resolved review threads are dropped.
+# An issue's artifacts are listed by name only; read one with `gh issue artifact view`.
+# Usage: gh-read <number>
+set -euo pipefail
+n=${1:?usage: gh-read <number>}
+
+out=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F n="$n" -f query='
+query($owner: String!, $repo: String!, $n: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issueOrPullRequest(number: $n) {
+      __typename
+      ... on Issue {
+        title body issueState: state
+        labels(first: 20) { nodes { name } }
+        parent { number title }
+        blockedBy(first: 20) { nodes { number state } }
+        blocking(first: 20) { nodes { number } }
+        subIssuesSummary { total completed }
+        subIssues(first: 50) { nodes { number state title } }
+        comments(first: 100) { nodes { author { login } createdAt body isMinimized } }
+      }
+      ... on PullRequest {
+        title body prState: state isDraft headRefName
+        labels(first: 20) { nodes { name } }
+        closingIssuesReferences(first: 10) { nodes { number } }
+        comments(first: 100) { nodes { author { login } createdAt body isMinimized } }
+        reviews(first: 50) { nodes { author { login } submittedAt state body } }
+        reviewThreads(first: 100) {
+          nodes {
+            id isResolved path line
+            comments(first: 50) { nodes { author { login } body isMinimized } }
+          }
+        }
+      }
+    }
+  }
+}' --jq '
+.data.repository.issueOrPullRequest as $x
+| def nums: [.nodes[] | "#\(.number)"] | if length > 0 then join(", ") else "-" end;
+  def comments: .comments.nodes[] | select(.isMinimized | not)
+    | "=== comment by \(.author.login) \(.createdAt)\n\(.body)";
+  if $x.__typename == "Issue" then
+    "# \($x.title)  [\($x.issueState)]  labels=\([$x.labels.nodes[].name] | join(","))",
+    "parent:     \(if $x.parent then "#\($x.parent.number) \($x.parent.title)" else "-" end)",
+    "blocked-by: \($x.blockedBy | nums)",
+    "blocking:   \($x.blocking | nums)",
+    "sub-issues: \($x.subIssuesSummary.completed)/\($x.subIssuesSummary.total) done",
+    ($x.subIssues.nodes[] | "  #\(.number) [\(.state)] \(.title)"),
+    "", $x.body, "",
+    ($x | comments)
+  else
+    "# PR: \($x.title)  [\($x.prState)\(if $x.isDraft then ", draft" else "" end)]  branch=\($x.headRefName)  labels=\([$x.labels.nodes[].name] | join(","))",
+    "closes:     \($x.closingIssuesReferences | nums)",
+    "", $x.body, "",
+    ($x | comments),
+    ($x.reviews.nodes[] | select(.body != "" or .state != "COMMENTED")
+      | "=== review \(.state) by \(.author.login) \(.submittedAt)\n\(.body)"),
+    ($x.reviewThreads.nodes[] | select(.isResolved | not)
+      | "=== open thread \(.path):\(.line // "outdated")  id=\(.id)",
+        (.comments.nodes[] | select(.isMinimized | not) | "--- \(.author.login): \(.body)"))
+  end')
+printf '%s\n' "$out"
+if [[ $out != '# PR: '* ]]; then
+  artifacts=$(gh issue artifact list "$n" --json number,name,type --jq '.[] | "#\(.number) \(.name) [\(.type)]"')
+  [[ -z $artifacts ]] || printf '\n=== artifacts\n%s\n' "$artifacts"
+fi

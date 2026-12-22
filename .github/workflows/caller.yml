@@ -1,0 +1,24 @@
+name: agent-caller
+
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  agent:
+    uses: JanKleine/agent-kit/.github/workflows/agent.yml@main
+    with:
+      runs-on: <scale-set>
+      image: ghcr.io/jankleine/mars-agent:latest
+      repositories: mars
+    secrets: inherit

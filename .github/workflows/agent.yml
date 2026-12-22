@@ -1,0 +1,126 @@
+# Answers `@agent` on the calling repo. A thin caller in that repo (a copy of caller.yml) forwards
+# its issue and review events here. Words right after the trigger pick the model and effort:
+# `@agent opus high <request>`; a bare `@agent` runs Sonnet at medium.
+name: agent
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner label of the scale set that runs the job
+        type: string
+        required: true
+      image:
+        description: Job container image with claude, gh and git on PATH
+        type: string
+        required: true
+      repositories:
+        description: Further repos of the same owner that the token reaches, one name per line
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  agent:
+    # The App token's own comments start workflows, so a reply that mentions @agent would otherwise
+    # trigger the agent again. Anyone who can comment could otherwise start a run with the App's
+    # write access.
+    if: >-
+      github.event.sender.type != 'Bot'
+      && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'),
+        github.event.comment.author_association || github.event.review.author_association
+        || github.event.issue.author_association)
+      && contains(github.event.comment.body || github.event.review.body || github.event.issue.body,
+        '@agent')
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 60
+    # The App key and the Claude token come from this environment. In a fork, the environment's
+    # branch policy keeps them from the upstream workflows that run on the fork's other branches.
+    environment:
+      name: agent
+      deployment: false
+    # On the job, not the workflow: a group holds one pending run, and a newer run replaces it. One
+    # review fires a run per inline comment beside the review's own, and at workflow level those
+    # runs, skipped by the `if`, would replace the one that holds `@agent`.
+    concurrency:
+      group: agent-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+    container:
+      image: ${{ inputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The repo and the kit sit side by side, so the kit is never part of the repo's working tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          persist-credentials: false
+
+      # The App must be installed on every listed repo, and all of them must share the calling repo's
+      # owner. On the kit's own run the calling repo is the kit, and the guard keeps it off the list
+      # twice.
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.AGENT_GITHUB_APP_ID }}
+          private-key: ${{ secrets.AGENT_GITHUB_APP_PRIVATE_KEY }}
+          repositories: |
+            ${{ github.repository }}
+            ${{ job.workflow_repository != github.repository && job.workflow_repository || '' }}
+            ${{ inputs.repositories }}
+
+      # The kit runs at the commit of this workflow, so the two never come from different commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          token: ${{ steps.token.outputs.token }}
+          path: agent-kit
+          persist-credentials: false
+
+      - name: git identity
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          BOT_NAME: ${{ steps.token.outputs.app-slug }}[bot]
+        run: |
+          git config --global user.name "$BOT_NAME"
+          git config --global user.email "$(gh api "/users/$BOT_NAME" --jq .id)+$BOT_NAME@users.noreply.github.com"
+          gh auth setup-git
+
+      # The comment goes in through env, so its text never becomes part of the script. Change
+      # `@agent` together with the `contains` in the job's `if`.
+      - name: agent
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          AGENT_KIT_PROJECT: ${{ github.event.repository.name }}
+          BODY: >-
+            ${{ github.event.comment.body || github.event.review.body || github.event.issue.body }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          model=sonnet effort=medium
+          read -ra words <<<"${BODY#*@agent}"
+          for word in "${words[@]}"; do
+            case "${word,,}" in
+              opus | sonnet) model="${word,,}" ;;
+              low | medium | high | xhigh | max) effort="${word,,}" ;;
+              *) break ;;
+            esac
+          done
+
+          claude -p --plugin-dir "$GITHUB_WORKSPACE/agent-kit" \
+            --model "$model" --effort "$effort" --max-turns 300 \
+            --dangerously-skip-permissions --output-format stream-json --verbose <<PROMPT
+          Do what this request on #$NUMBER asks. Read #$NUMBER with gh-read first.
+          Nothing posts your final message: reply with gh in the request's thread.
+
+          $BODY
+          PROMPT
