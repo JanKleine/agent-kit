@@ -18,7 +18,7 @@ jobs:
   agent:
     uses: JanKleine/agent-kit/.github/workflows/agent.yml@main
     with:
-      runs-on: <scale-set>
+      runs-on: agent-kit
       image: ghcr.io/jankleine/mars-agent:latest
       repositories: mars
     secrets: inherit
